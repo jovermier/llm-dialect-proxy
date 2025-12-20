@@ -1,0 +1,107 @@
+# LLM Dialect Proxy Configuration Example
+# This file shows various configuration options for the proxy
+
+# Server configuration
+server:
+  host: "0.0.0.0"
+  port: 8080
+  read_timeout: "30s"
+  write_timeout: "30s"
+
+# Routing configuration - This is the core of the proxy's functionality
+routes:
+  # Example 1: Universal Gateway (Accept any format, route to appropriate provider)
+  - model_pattern: "claude-3-*"
+    destination_url: "https://api.anthropic.com/v1"
+    api_key: "${ANTHROPIC_API_KEY}"
+    model_mapping: "{model}"
+    upstream_format: "anthropic"
+    downstream_format: "anthropic"
+
+  - model_pattern: "gpt-*"
+    destination_url: "https://api.openai.com/v1"
+    api_key: "${OPENAI_API_KEY}"
+    model_mapping: "{model}"
+    upstream_format: "openai"
+    downstream_format: "openai"
+
+  - model_pattern: "gemini-*"
+    destination_url: "https://generativelanguage.googleapis.com/v1beta"
+    api_key: "${GEMINI_API_KEY}"
+    model_mapping: "{model}"
+    upstream_format: "gemini"
+    downstream_format: "gemini"
+
+  # Example 2: OpenRouter as default for everything else
+  - model_pattern: "*"
+    destination_url: "https://openrouter.ai/api/v1"
+    api_key: "passthrough"
+    model_mapping: "{model}"
+    upstream_format: "openai"
+    downstream_format: "auto"
+
+  # Example 3: Format conversion (Convert OpenAI format to Anthropic)
+  - model_pattern: "claude-proxy-*"
+    destination_url: "https://api.anthropic.com/v1"
+    api_key: "${ANTHROPIC_API_KEY}"
+    model_mapping: "claude-3-sonnet"
+    upstream_format: "anthropic"
+    downstream_format: "openai"
+
+  # Example 4: Local models with Ollama
+  - model_pattern: "local-*"
+    destination_url: "http://localhost:11434/v1"
+    api_key: "ignored"
+    model_mapping: "{model_base}"
+    upstream_format: "openai"
+    downstream_format: "openai"
+
+# Optional: Logging configuration (if built with logging features)
+logging:
+  level: "info"                     # debug, info, warn, error
+  format: "json"                    # json or text
+  include_request_body: false       # Log full request bodies (careful with sensitive data)
+  include_response_body: false      # Log full response bodies (careful with sensitive data)
+
+# Optional: Feature flags (if built with optional features)
+features:
+  enable_metrics: true              # Enable Prometheus metrics
+  enable_cors: false                # Enable CORS headers
+  enable_request_id: true           # Add unique request IDs
+  enable_auth: false                # Enable API key authentication
+  enable_rate_limit: false          # Enable rate limiting
+
+# Optional: Metrics configuration (if built with metrics)
+metrics:
+  path: "/metrics"                  # Metrics endpoint path
+  port: 9090                        # Metrics server port (if separate)
+
+# Optional: Authentication configuration (if enabled)
+auth:
+  type: "api_key"                   # api_key, jwt, oauth2
+  api_keys:
+    - "sk-test-123"
+    - "sk-test-456"
+
+# Optional: Rate limiting configuration (if enabled)
+rate_limit:
+  requests_per_minute: 100
+  burst_size: 200
+  per_ip: true                      # Apply limits per IP address
+
+# Optional: TLS configuration (for HTTPS)
+tls:
+  enabled: false
+  cert_file: "/path/to/cert.pem"
+  key_file: "/path/to/key.pem"
+
+# Example environment variables:
+#
+# export ANTHROPIC_API_KEY="sk-ant-..."
+# export OPENAI_API_KEY="sk-proj-..."
+# export GEMINI_API_KEY="AIza..."
+# export PROXY_HOST="0.0.0.0"
+# export PROXY_PORT="8080"
+#
+# Alternative: Single ROUTES environment variable
+# export ROUTES="*::https://openrouter.ai/api/v1::passthrough::{model}::openai::openai"

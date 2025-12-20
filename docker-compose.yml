@@ -1,0 +1,97 @@
+version: '3.8'
+
+services:
+  # LLM Dialect Proxy
+  llm-proxy:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: llm-dialect-proxy
+    ports:
+      - "8080:8080"
+    environment:
+      # Server configuration
+      - PROXY_HOST=0.0.0.0
+      - PROXY_PORT=8080
+      - PROXY_READ_TIMEOUT=30s
+      - PROXY_WRITE_TIMEOUT=30s
+
+      # API Keys (set these in .env file)
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+
+      # Routing configuration - Universal Gateway
+      - ROUTES=claude-3-*::https://api.anthropic.com/v1::${ANTHROPIC_API_KEY}::{model}::anthropic::anthropic;gpt-*::https://api.openai.com/v1::${OPENAI_API_KEY}::{model}::openai::openai;gemini-*::https://generativelanguage.googleapis.com/v1beta::${GEMINI_API_KEY}::{model}::gemini::gemini;*::https://openrouter.ai/api/v1::passthrough::{model}::openai::openai
+
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+    restart: unless-stopped
+    networks:
+      - llm-network
+
+  # Optional: Prometheus for metrics (if built with metrics support)
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: llm-proxy-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./configs/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+      - '--web.enable-lifecycle'
+    networks:
+      - llm-network
+    profiles:
+      - metrics
+
+  # Optional: Grafana for dashboard (if built with metrics support)
+  grafana:
+    image: grafana/grafana:latest
+    container_name: llm-proxy-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin123
+    volumes:
+      - grafana-storage:/var/lib/grafana
+    networks:
+      - llm-network
+    profiles:
+      - metrics
+
+  # Optional: Local Ollama instance for testing
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-storage:/root/.ollama
+    environment:
+      - OLLAMA_HOST=0.0.0.0
+    pull_policy: always
+    tty: true
+    restart: unless-stopped
+    networks:
+      - llm-network
+    profiles:
+      - local
+
+networks:
+  llm-network:
+    driver: bridge
+
+volumes:
+  grafana-storage:
+  ollama-storage:
