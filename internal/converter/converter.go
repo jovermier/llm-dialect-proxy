@@ -269,3 +269,8 @@ func (c *UniversalConverter) GetAllFormatInfo() map[string]*FormatInfo {
 
 	return info
 }
+
+// GetRegistry returns the internal registry for direct access
+func (c *UniversalConverter) GetRegistry() *Registry {
+	return c.registry
+}

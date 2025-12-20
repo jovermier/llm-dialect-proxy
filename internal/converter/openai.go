@@ -122,6 +122,7 @@ func (c *OpenAIConverter) ParseRequest(body []byte) (interface{}, error) {
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, fmt.Errorf("failed to parse OpenAI request: %w", err)
 	}
+
 	return req, nil
 }
 

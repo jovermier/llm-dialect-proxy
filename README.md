@@ -31,7 +31,7 @@ Any Upstream API → Proxy → Any Downstream API
 
 1. **Clone and build:**
 ```bash
-git clone https://github.com/your-org/llm-dialect-proxy.git
+git clone https://github.com/jovermier/llm-dialect-proxy.git
 cd llm-dialect-proxy
 make docker-build
 ```
@@ -307,7 +307,7 @@ spec:
 ### Setup
 
 ```bash
-git clone https://github.com/your-org/llm-dialect-proxy.git
+git clone https://github.com/jovermier/llm-dialect-proxy.git
 cd llm-dialect-proxy
 make deps
 ```

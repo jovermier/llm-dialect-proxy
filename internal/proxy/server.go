@@ -184,7 +184,7 @@ func (s *Server) resolveAPIKey(route *config.RouteConfig, incomingKey string) st
 }
 
 // parseIncomingRequest parses an incoming request based on detected or configured format
-func (s *Server) parseIncomingRequest(body []byte, format string) (interface{}, error) {
+func (s *Server) parseIncomingRequest(body []byte, format string, destinationURL string) (interface{}, error) {
 	if format == "auto" {
 		detectedFormat, err := s.converter.DetectFormat(body)
 		if err != nil {
@@ -197,6 +197,7 @@ func (s *Server) parseIncomingRequest(body []byte, format string) (interface{}, 
 		}
 	}
 
+	// Get converter
 	sourceConverter, err := s.converter.GetRegistry().GetConverter(format)
 	if err != nil {
 		return nil, fmt.Errorf("unsupported format: %s", format)

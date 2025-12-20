@@ -106,9 +106,14 @@ func main() {
 
 // loadConfiguration loads configuration from file or environment
 func loadConfiguration(configFile string) (*config.Config, error) {
+	// Check if CONFIG_FILE environment variable is set
+	if configFile == "" {
+		configFile = os.Getenv("CONFIG_FILE")
+	}
+
 	if configFile != "" {
-		// Load from file (implement file-based config loading if needed)
-		return nil, fmt.Errorf("file-based configuration not yet implemented")
+		// Load from file
+		return config.LoadConfigFromFile(configFile)
 	}
 
 	// Load from environment variables

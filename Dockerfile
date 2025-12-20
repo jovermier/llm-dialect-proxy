@@ -11,14 +11,14 @@ WORKDIR /app
 # Copy go mod files
 COPY go.mod ./
 
-# Initialize go.sum and download dependencies
-RUN go mod tidy
-
 # Copy source code
 COPY . .
 
+# Clean go.sum and re-download
+RUN rm -f go.sum && go mod download && go mod tidy
+
 # Build the application
-RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o proxy cmd/proxy/dialect-translator.go
+RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o proxy cmd/proxy/main.go
 
 # Stage 2: Runtime stage
 FROM alpine:latest

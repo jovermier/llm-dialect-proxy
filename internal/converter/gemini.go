@@ -1,14 +1,18 @@
 package converter
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
+	"github.com/llm-dialect-proxy/internal/cache"
 )
 
 // GeminiConverter handles Google Gemini API format
 type GeminiConverter struct {
 	*BaseConverter
+	tsCache cache.ThoughtSignatureCache // Optional cache for thought_signatures
 }
 
 // GeminiRequest represents a Gemini API request
@@ -115,6 +119,7 @@ func NewGeminiConverter() *GeminiConverter {
 		BaseConverter: NewBaseConverter(),
 	}
 }
+
 
 // ParseRequest parses a raw request body into a Gemini request structure
 func (c *GeminiConverter) ParseRequest(body []byte) (interface{}, error) {
@@ -241,13 +246,73 @@ func (c *GeminiConverter) convertFromOpenAI(req interface{}) (GeminiRequest, err
 			role = "model"
 		}
 
-		content := GeminiContent{
-			Role: role,
-			Parts: []GeminiPart{
-				{
-					Text: msg.Content.(string),
+		var parts []GeminiPart
+
+		// Handle text content
+		if msg.Content != nil && msg.Content != "" {
+			if contentStr, ok := msg.Content.(string); ok {
+				parts = append(parts, GeminiPart{
+					Text: contentStr,
+				})
+			}
+		}
+
+		// Handle tool calls (assistant messages with function calls)
+		if len(msg.ToolCalls) > 0 {
+			for _, toolCall := range msg.ToolCalls {
+				// Parse arguments JSON string to map
+				var argsMap map[string]interface{}
+				if err := json.Unmarshal([]byte(toolCall.Function.Arguments), &argsMap); err != nil {
+					argsMap = map[string]interface{}{}
+				}
+
+				functionCall := map[string]interface{}{
+					"name": toolCall.Function.Name,
+					"args": argsMap,
+				}
+
+				// Check if args already has a thought_signature
+				if ts, exists := argsMap["thought_signature"]; exists {
+					if tsStr, ok := ts.(string); ok {
+						functionCall["thought_signature"] = tsStr
+					}
+				} else if c.tsCache != nil {
+					// Try to get thought_signature from cache
+					cacheKey := c.tsCache.GenerateKey("google", toolCall.Function.Name, argsMap)
+					if cachedTS, found := c.tsCache.Get(cacheKey); found {
+						functionCall["thought_signature"] = cachedTS
+					} else {
+						// Generate new thought_signature and cache it
+						ts := c.generateThoughtSignature(toolCall.Function.Name, argsMap)
+						functionCall["thought_signature"] = ts
+						c.tsCache.Store(cacheKey, ts)
+					}
+				} else {
+					// Generate new thought_signature without caching
+					functionCall["thought_signature"] = c.generateThoughtSignature(toolCall.Function.Name, argsMap)
+				}
+
+				parts = append(parts, GeminiPart{
+					FunctionCall: functionCall,
+				})
+			}
+		}
+
+		// Handle tool responses (function results)
+		if msg.ToolCallID != "" {
+			parts = append(parts, GeminiPart{
+				FunctionResponse: map[string]interface{}{
+					"name": msg.ToolCallID,
+					"response": map[string]interface{}{
+						"result": msg.Content,
+					},
 				},
-			},
+			})
+		}
+
+		content := GeminiContent{
+			Role:  role,
+			Parts: parts,
 		}
 
 		geminiReq.Contents = append(geminiReq.Contents, content)
@@ -327,11 +392,35 @@ func (c *GeminiConverter) convertFromAnthropic(req interface{}) (GeminiRequest, 
 							if _, ok := contentMap["id"].(string); ok {
 								if name, ok := contentMap["name"].(string); ok {
 									if input, ok := contentMap["input"].(map[string]interface{}); ok {
+										// Add thought_signature for OpenRouter Gemini function calls
+										functionCall := map[string]interface{}{
+											"name": name,
+											"args": input,
+										}
+
+										// Check if there's already a thought_signature in the original content
+										if ts, exists := contentMap["thought_signature"]; exists {
+											if tsStr, ok := ts.(string); ok {
+												functionCall["thought_signature"] = tsStr
+											}
+										} else if c.tsCache != nil {
+											// Try to get thought_signature from cache
+											cacheKey := c.tsCache.GenerateKey("google", name, input)
+											if cachedTS, found := c.tsCache.Get(cacheKey); found {
+												functionCall["thought_signature"] = cachedTS
+											} else {
+												// Generate new thought_signature and cache it
+												ts := c.generateThoughtSignature(name, input)
+												functionCall["thought_signature"] = ts
+												c.tsCache.Store(cacheKey, ts)
+											}
+										} else {
+											// Generate new thought_signature without caching
+											functionCall["thought_signature"] = c.generateThoughtSignature(name, input)
+										}
+
 										parts = append(parts, GeminiPart{
-											FunctionCall: map[string]interface{}{
-												"name": name,
-												"args": input,
-											},
+											FunctionCall: functionCall,
 										})
 									}
 								}
@@ -403,11 +492,41 @@ func (c *GeminiConverter) convertToOpenAI(resp interface{}) (interface{}, error)
 
 	candidate := geminiResp.Candidates[0]
 
-	// Extract text from parts
+	// Extract content and handle function calls
 	var content strings.Builder
+	var toolCalls []OpenAIToolCall
+
 	for _, part := range candidate.Content.Parts {
 		if part.Text != "" {
 			content.WriteString(part.Text)
+		}
+		if part.FunctionCall != nil {
+			// Extract function call details
+			name, _ := part.FunctionCall["name"].(string)
+			args, _ := part.FunctionCall["args"].(map[string]interface{})
+
+			// Convert args back to JSON string
+			argsStr, _ := json.Marshal(args)
+
+			// Check for thought_signature and cache it if cache is available
+			if c.tsCache != nil {
+				if ts, exists := part.FunctionCall["thought_signature"]; exists {
+					if tsStr, ok := ts.(string); ok {
+						cacheKey := c.tsCache.GenerateKey("google", name, args)
+						c.tsCache.Store(cacheKey, tsStr)
+					}
+				}
+			}
+
+			toolCall := OpenAIToolCall{
+				ID:   fmt.Sprintf("call_%s", name),
+				Type: "function",
+				Function: OpenAIToolCallFunc{
+					Name:      name,
+					Arguments: string(argsStr),
+				},
+			}
+			toolCalls = append(toolCalls, toolCall)
 		}
 	}
 
@@ -432,6 +551,12 @@ func (c *GeminiConverter) convertToOpenAI(resp interface{}) (interface{}, error)
 		completionTokens = geminiResp.UsageMetadata.CandidatesTokenCount
 	}
 
+	message := OpenAIMessage{
+		Role:       "assistant",
+		Content:    content.String(),
+		ToolCalls:  toolCalls,
+	}
+
 	openaiResp := OpenAIResponse{
 		ID:      "gemini-" + geminiResp.ModelVersion,
 		Object:  "chat.completion",
@@ -439,11 +564,8 @@ func (c *GeminiConverter) convertToOpenAI(resp interface{}) (interface{}, error)
 		Model:   geminiResp.ModelVersion,
 		Choices: []OpenAIChoice{
 			{
-				Index: 0,
-				Message: OpenAIMessage{
-					Role:    "assistant",
-					Content: content.String(),
-				},
+				Index:        0,
+				Message:     message,
 				FinishReason: &finishReason,
 			},
 		},
@@ -602,4 +724,23 @@ func (c *GeminiConverter) convertStreamEventToAnthropic(event map[string]interfa
 	}
 
 	return anthropicEvent
+}
+
+// generateThoughtSignature generates a thought_signature for OpenRouter Gemini function calls
+// This is required by OpenRouter when making function calls to Google Gemini models
+func (c *GeminiConverter) generateThoughtSignature(functionName string, args map[string]interface{}) string {
+	// Create a consistent signature based on function name and args
+	data := map[string]interface{}{
+		"name": functionName,
+		"args": args,
+	}
+
+	// Convert to JSON for consistent hashing
+	jsonBytes, _ := json.Marshal(data)
+
+	// Create SHA256 hash
+	hash := sha256.Sum256(jsonBytes)
+
+	// Return base64 encoded signature
+	return base64.StdEncoding.EncodeToString(hash[:])
 }

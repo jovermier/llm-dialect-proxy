@@ -1,10 +1,13 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 // Config holds the configuration for the proxy
@@ -29,6 +32,26 @@ type RouteConfig struct {
 	ModelMapping     string `json:"model_mapping"`      // How to transform model name
 	UpstreamFormat   string `json:"upstream_format"`    // Format of incoming requests
 	DownstreamFormat string `json:"downstream_format"`  // Format to send to downstream
+}
+
+// LoadConfigFromFile loads configuration from a YAML or JSON file
+func LoadConfigFromFile(configFile string) (*Config, error) {
+	data, err := os.ReadFile(configFile)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read config file: %w", err)
+	}
+
+	var cfg Config
+
+	// Try YAML first
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		// If YAML fails, try JSON
+		if jsonErr := json.Unmarshal(data, &cfg); jsonErr != nil {
+			return nil, fmt.Errorf("failed to parse config file as YAML (%v) or JSON (%v)", err, jsonErr)
+		}
+	}
+
+	return &cfg, nil
 }
 
 // LoadConfig loads configuration from environment variables and returns a Config

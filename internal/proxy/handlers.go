@@ -2,14 +2,14 @@ package proxy
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 
-	"github.com/llm-dialect-proxy/internal/converter"
+	"github.com/llm-dialect-proxy/internal/client"
+	"github.com/llm-dialect-proxy/internal/config"
 )
 
 // handleMessages handles message completion requests (chat completions, completions, etc.)
@@ -59,7 +59,8 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Parse incoming request
-	request, err := s.parseIncomingRequest(bodyBytes, incomingFormat)
+	s.logger.Printf("Parsing request: incomingFormat=%s, destination=%s, upstreamFormat=%s", incomingFormat, route.DestinationURL, route.UpstreamFormat)
+	request, err := s.parseIncomingRequest(bodyBytes, incomingFormat, route.DestinationURL)
 	if err != nil {
 		s.logger.Printf("Failed to parse incoming request: %v", err)
 		http.Error(w, fmt.Sprintf("Failed to parse request: %v", err), http.StatusBadRequest)
@@ -235,6 +236,7 @@ func (s *Server) handleNonStreamingRequest(
 		return
 	}
 
+	
 	// Convert response to downstream format if needed
 	var finalResponse interface{}
 	if route.UpstreamFormat != route.DownstreamFormat {

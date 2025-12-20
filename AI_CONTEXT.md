@@ -1,10 +1,98 @@
 # LLM Dialect Proxy - AI Assistant Context
 
-## Project Overview
+> **Status**: ✅ Production Deployed (v2.0) | **Namespace**: `llm-gateway` | **Version**: [thought-signature-v2](https://github.com/your-org/llm-dialect-proxy/tree/thought-signature-v2)
+
+## Table of Contents
+
+- [Project Overview](#project-overview)
+- [Architecture](#architecture)
+- [External Systems](#external-systems---llm-dialect-proxy-flux-deployment)
+- [Status & Reality Check](#status--reality-check)
+- [Key Files Map](#key-files-map)
+- [Deployment](#deployment---flux--kubernetes)
+- [Truth Sources](#truth-sources)
+- [Configuration](#environment-variables--configuration)
+- [Development Workflow](#development-workflow)
+- [Implementation Details](#key-implementation-details)
+- [Security](#security-considerations)
+- [Troubleshooting](#troubleshooting-guide)
+- [Code Conventions](#code-conventions)
+- [File Structure](#file-structure)
+
+## Project Overview {#project-overview}
 
 The LLM Dialect Proxy is a high-performance Go-based universal proxy service that translates between different LLM API formats (OpenAI, Anthropic, Google Gemini, Cohere, and custom providers). It acts as a middleware layer enabling seamless integration between incompatible LLM APIs.
 
-## Architecture
+### Quick Reference
+
+**Production URL**: `https://llm-dialect-proxy.dev1.hahomelabs.com`
+**LiteLLM Gateway URL**: `https://llm-gateway.hahomelabs.com`
+**LiteLLM API Key**: `sk-P4zIbsj94QDC8x_I5mvhng`
+**Health Check**: `curl https://llm-dialect-proxy.dev1.hahomelabs.com/health`
+**Current Version**: v2.0 (simple-proxy)
+**Namespace**: `llm-gateway`
+
+### Connection & Testing Instructions
+
+To connect and test this instance:
+
+1. **Direct LiteLLM Gateway Test**:
+```bash
+curl -X POST https://llm-gateway.hahomelabs.com/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer sk-P4zIbsj94QDC8x_I5mvhng" \
+  -d '{
+    "model": "openai/gpt-4o-mini",
+    "messages": [{"role": "user", "content": "Hello, test message"}],
+    "max_tokens": 50
+  }'
+```
+
+2. **Via Dialect Proxy**:
+```bash
+# OpenAI format through dialect proxy
+curl -X POST https://llm-dialect-proxy.dev1.hahomelabs.com/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer sk-P4zIbsj94QDC8x_I5mvhng" \
+  -d '{
+    "model": "openai/gpt-4o-mini",
+    "messages": [{"role": "user", "content": "Hello through proxy"}],
+    "max_tokens": 50
+  }'
+
+# Anthropic format through dialect proxy
+curl -X POST https://llm-dialect-proxy.dev1.hahomelabs.com/v1/messages \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer sk-P4zIbsj94QDC8x_I5mvhng" \
+  -d '{
+    "model": "anthropic/claude-3-5-sonnet-20241022",
+    "messages": [{"role": "user", "content": "Hello in Anthropic format"}],
+    "max_tokens": 50
+  }'
+
+# Test with large model (routes to Gemini)
+curl -X POST https://llm-dialect-proxy.dev1.hahomelabs.com/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer sk-P4zIbsj94QDC8x_I5mvhng" \
+  -d '{
+    "model": "large",
+    "messages": [{"role": "user", "content": "Hello via large model"}],
+    "max_tokens": 50
+  }'
+```
+
+3. **Health Checks**:
+```bash
+# Dialect Proxy health
+curl https://llm-dialect-proxy.dev1.hahomelabs.com/health
+
+# LiteLLM Gateway health (if available)
+curl https://llm-gateway.hahomelabs.com/health
+```
+
+**Note**: The API key `sk-P4zIbsj94QDC8x_I5mvhng` should be used for all requests to both the dialect proxy and the LiteLLM gateway. The proxy will forward this key unchanged to the gateway.
+
+## Architecture {#architecture}
 
 ```
 Client → llm-dialect-proxy → llm-gateway → Actual Provider (OpenRouter, Anthropic, OpenAI, etc.)
@@ -18,78 +106,77 @@ Client → llm-dialect-proxy → llm-gateway → Actual Provider (OpenRouter, An
 - **Providers**: OpenRouter, Google, Anthropic, OpenAI, Cohere, and any OpenAI-compatible endpoint
 - **Redis**: Caches thought signatures for Gemini function calls
 
-## External Systems: llm-dialect-proxy (Flux Deployment)
+## External Systems: llm-dialect-proxy (Flux Deployment) {#external-systems}
 
 ### Overview
+
 The LLM Dialect Proxy is deployed as a universal translator service that converts between different LLM API formats (OpenAI, Anthropic, Google, Cohere) before forwarding to the main llm-gateway. All traffic ultimately routes through LiteLLM for quota tracking.
 
 ### Access URLs
-- External: `https://llm-dialect-proxy.dev1.hahomelabs.com`
-- Internal: `http://llm-dialect-proxy.llm-gateway.svc.cluster.local:8080`
-- Health: `/health`, `/ready`, Metrics: `/metrics`
 
-### Request Format
-Send requests in any supported format. The proxy auto-detects and converts:
-- OpenAI: `/v1/chat/completions`
-- Anthropic: `/v1/messages`
-- Google: Format-specific endpoints
+- **External**: `https://llm-dialect-proxy.dev1.hahomelabs.com`
+- **Internal**: `http://llm-dialect-proxy.llm-gateway.svc.cluster.local:8080`
+- **Health**: `/health`, `/ready`
+- **Metrics**: `/metrics`
 
-### Model Routing
+### Request Flow
+
+```
+Client → Parse/Detect Format → Find Route → Convert Format → Forward to Provider → Convert Response → Return to Client
+    │
+    ▼
+llm-dialect-proxy (format translation) → llm-gateway (routing) → Actual Provider
+```
+
+1. Incoming request hits universal handler
+2. Model name extracted and route found via pattern matching
+3. Request format detected and converted to upstream format
+4. Request forwarded to provider with API key passthrough
+5. Response converted back to downstream format if needed
+6. Response returned to client
+
+### Model Routing Patterns
+
 Use model patterns to specify provider:
+
 - `large` → Google
 - `google/*` → Google models
 - `anthropic/*` → Anthropic models
 - `openai/*` → OpenAI models
-- Default (*) → OpenAI
+- Default (\*) → OpenAI
 
-### Gotchas
+### Key Constraints
+
 - ALL requests route to llm-gateway regardless of provider
 - Default response format is Anthropic
 - 30s timeout enforced by VirtualService
 - Use internal service URL from cluster pods
 
-### Service Interaction Flow
+## Status & Reality Check {#status}
 
-1. **Client Request** → llm-dialect-proxy (format translation)
-2. **Dialect Proxy** → llm-gateway.hahomelabs.com (routing)
-3. **LLM Gateway** → Actual Provider (OpenRouter/Z.ai)
-
-The dialect proxy simplifies client integration by accepting any LLM API format and converting it to a standard format before forwarding to LiteLLM.
-
-### Request Flow
-
-```
-Client Request → Parse/ Detect Format → Find Route → Convert Format → Forward to Provider → Convert Response → Return to Client
-```
-
-1. Incoming request hits universal handler
-2. Model name extracted from request body
-3. Route found based on model pattern matching
-4. Request format detected or configured
-5. Request parsed and converted to upstream format
-6. Model name transformed based on mapping rules
-7. Request forwarded to provider with resolved API key
-8. Response converted back to downstream format if needed
-9. Response returned to client
-
-## Status & Reality Check
-
-### ✅ Production State
+### ✅ Production State (Flux Deployment)
 
 - **Deployed Version**: v2.0 (`thought-signature-v2` tag) - simple-proxy
 - **Deployment Location**: Kubernetes namespace `llm-gateway` (with Istio injection enabled)
-- **Service URL**: `https://llm-dialect-proxy.dev1.hahomelabs.com`
+- **External URL**: `https://llm-dialect-proxy.dev1.hahomelabs.com`
+- **Internal Service**: `llm-dialect-proxy.llm-gateway.svc.cluster.local:8080`
 - **Status**: Stable, handling production traffic
 - **Replicas**: 2 (horizontal scaling supported)
-- **Resource Limits**: 64Mi memory, 100m CPU
-- **Security Context**: Non-root user (UID 1000), read-only root filesystem
-- **Monitoring**: Prometheus scraping via PodMonitor
+- **Resource Limits**: Requests 512Mi/250m CPU, Limits 1Gi memory
+- **Security Context**: Non-root user (UID 1000), fsGroup 1000
+- **Istio**: Sidecar injection enabled with mTLS
+- **Monitoring**: Prometheus scraping enabled
+- **Health Probes**: Liveness (/health, 30s delay), Readiness (/ready, 5s delay)
+- **Timeout**: 30s request timeout (VirtualService)
+- **Pod Anti-Affinity**: Spreads across nodes for HA
+- **Topology Spread**: Max skew 1 per hostname
 
-### ✅ Available but Undeployed
+### ✅ Available but Undeployed (Ready for Deployment)
 
 - **Version**: v5+ (`cmd/proxy/main.go`) - Full-featured proxy with thought_signature support
-- **Status**: Ready for deployment when Gemini function calling is needed
+- **Status**: Ready for deployment when needed
 - **Key Addition**: Redis-based thought signature caching
+- **Build Tags**: Supports optional features via build flags (metrics, CORS, tracing, auth)
 
 ## Implementation Status
 
@@ -106,57 +193,52 @@ Client Request → Parse/ Detect Format → Find Route → Convert Format → Fo
 | **Streaming Support**          | [`internal/proxy/handlers.go`](internal/proxy/handlers.go)              | Full streaming support            |
 | **Docker Support**             | [`Dockerfile`](Dockerfile)                                              | Multi-stage builds                |
 | **Kubernetes Deployment**      | `/home/coder/flux/apps/base/llm-gateway/llm-dialect-proxy/`             | Flux GitOps ready                 |
+| **Basic Middleware Stack**     | [`internal/proxy/middleware.go`](internal/proxy/middleware.go)          | Recovery, logging, security       |
+| **Metrics Endpoint**           | [`internal/proxy/server.go:85`](internal/proxy/server.go#L85)           | `/metrics` (optional)             |
+| **Model Pattern Routing**      | [`internal/config/config.go:100`](internal/config/config.go#L100)       | Glob pattern matching             |
 
-### ❌ Missing Features
+### ❌ Missing Features {#missing-features}
 
-| Feature               | Impact                                         |
-| --------------------- | ---------------------------------------------- |
-| **Test Suite**        | No automated tests - high risk for regressions |
-| **CI/CD Pipeline**    | Manual builds only - slower deployment         |
-| **Metrics/Telemetry** | No observability - hard to debug issues        |
-| **Rate Limiting**     | No protection against abuse                    |
-| **Request Logging**   | No audit trail                                 |
-| **Circuit Breaker**   | No fault tolerance                             |
+| Feature                    | Impact                                         |
+| -------------------------- | ---------------------------------------------- |
+| **Test Suite**             | No automated tests - high risk for regressions |
+| **CI/CD Pipeline**         | Manual builds only - slower deployment         |
+| **Advanced Observability** | Metrics endpoint exists but optional/limited   |
+| **Built-in Rate Limiting** | Available via build flag but not deployed      |
+| **Request Body Logging**   | Only basic metadata logged (no bodies)         |
+| **Request Size Limits**    | No limits configured - potential DoS risk      |
+| **Circuit Breaker**        | Not implemented in current deployment          |
 
-## Key Files Map
+## Key Files Map {#key-files-map}
 
-### Core Application
+### Critical Files
 
 - **Main Proxy**: [`cmd/proxy/main.go`](cmd/proxy/main.go) - Full-featured version with thought_signature support
 - **Simple Proxy**: [`cmd/simple-proxy/main.go`](cmd/simple-proxy/main.go) - Currently deployed v2.0 version
-- **Echo Server**: [`cmd/echo-server/main.go`](cmd/echo-server/main.go) - Testing utility
-
-### Internal Modules
-
 - **Configuration**: [`internal/config/config.go`](internal/config/config.go) - YAML and environment config handling
-- **HTTP Client**: [`internal/client/client.go`](internal/client/client.go) - Generic HTTP client with provider support
-- **Server**: [`internal/proxy/server.go`](internal/proxy/server.go) - HTTP server setup and middleware
-- **Handlers**: [`internal/proxy/handlers.go`](internal/proxy/handlers.go) - Request/response processing
-- **Middleware**: [`internal/proxy/middleware.go`](internal/proxy/middleware.go) - HTTP middleware chain
-
-### Format Converters
-
-- **Registry**: [`internal/converter/registry.go`](internal/converter/registry.go) - Converter registration and lookup
-- **OpenAI**: [`internal/converter/openai.go`](internal/converter/openai.go) - OpenAI format converter
-- **Anthropic**: [`internal/converter/anthropic.go`](internal/converter/anthropic.go) - Anthropic format converter
-- **Gemini**: [`internal/converter/gemini.go`](internal/converter/gemini.go) - Gemini format with thought_signature support
-- **Cohere**: [`internal/converter/cohere.go`](internal/converter/cohere.go) - Cohere format converter
-- **Generic**: [`internal/converter/generic.go`](internal/converter/generic.go) - Generic/fallback converter
-
-### Caching Layer
-
-- **Thought Signature Cache**: [`internal/cache/thought_signature.go`](internal/cache/thought_signature.go) - Interface definition
-- **Redis Implementation**: [`internal/cache/redis.go`](internal/cache/redis.go) - Redis-based caching
-
-### Configuration & Deployment
-
+- **Handlers**: [`internal/proxy/handlers.go`](internal/proxy/handlers.go) - Core request/response processing
+- **Format Converters**: [`internal/converter/`](internal/converter/) - OpenAI, Anthropic, Gemini, Cohere converters
+- **Thought Signature**: [`internal/converter/gemini.go:299`](internal/converter/gemini.go#L299) - Gemini thought_signature support
 - **Dockerfile**: [`Dockerfile`](Dockerfile) - Multi-stage production build
-- **Docker Compose**: [`docker-compose.yml`](docker-compose.yml) - Local development setup
-- **Example Config**: [`configs/config.example.yaml`](configs/config.example.yaml) - Complete configuration example
-- **Build Automation**: [`Makefile`](Makefile) - Build, test, and deployment commands
 - **Flux Configs**: `/home/coder/flux/apps/base/llm-gateway/llm-dialect-proxy/` - GitOps deployment manifests
 
-## Truth Sources
+_See [File Structure](#file-structure) below for complete directory layout._
+
+## Deployment (Flux / Kubernetes) {#deployment}
+
+### Deployment Configuration
+
+- **Namespace**: `llm-gateway`
+- **Replicas**: 2 with pod anti-affinity
+- **Resources**: 512Mi/250m requests, 1Gi limit
+- **Security**: Non-root (UID 1000), read-only root filesystem disabled
+- **Istio**: Enabled with sidecar injection
+- **Monitoring**: Prometheus metrics on `/metrics`
+- **Timeouts**: 30s VirtualService timeout, 3 retries
+
+_See [Flux GitOps Deployment](#flux-gitops-deployment) below for complete manifest details and deployment steps._
+
+## Truth Sources {#truth-sources}
 
 ### Internal Documentation
 
@@ -172,7 +254,7 @@ Client Request → Parse/ Detect Format → Find Route → Convert Format → Fo
 3. **What is Thought Signature in Gemini 3 Pro**: [SimpleMetrics Article](https://simplemetrics.xyz/what-is-thought-signature-in-gemini-3-pro/)
 4. **LiteLLM Gateway**: [Official Documentation](https://docs.litellm.ai/)
 
-## Environment Variables & Configuration
+## Environment Variables & Configuration {#configuration}
 
 ### Required Environment Variables
 
@@ -196,22 +278,6 @@ REDIS_PORT=6379
 REDIS_PASSWORD=
 REDIS_DB=0
 ```
-
-### Secrets Management
-
-**Important**: The proxy uses passthrough authentication and does NOT need API key secrets.
-
-**API Key Flow**:
-
-- Client sends API key in request header (e.g., `Authorization: Bearer <key>`)
-- Proxy forwards the API key unchanged to llm-gateway
-- llm-gateway handles provider authentication and routing
-
-**Redis Password** (if needed):
-
-- `redis-password` - Redis authentication (only if Redis requires authentication)
-
-**No Kubernetes secrets needed for API keys** - the proxy is stateless and just forwards client keys.
 
 ### Configuration File Format
 
@@ -237,7 +303,25 @@ routes:
     downstream_format: "anthropic"
 ```
 
-## Development Workflow
+### Secrets Management
+
+**Important**: The proxy uses passthrough authentication and does NOT need API key secrets.
+
+**API Key Flow**:
+
+- Client sends API key in request header (e.g., `Authorization: Bearer <key>`)
+- Proxy forwards the API key unchanged to llm-gateway
+- llm-gateway handles provider authentication and routing
+
+**Redis Password** (if needed):
+
+- `redis-password` - Redis authentication (only if Redis requires authentication)
+
+**No Kubernetes secrets needed for API keys** - the proxy is stateless and just forwards client keys.
+
+_See [Security Considerations](#security) for more security details._
+
+## Development Workflow {#development-workflow}
 
 ### Prerequisites
 
@@ -269,39 +353,34 @@ docker-compose up -d
 docker-compose logs -f
 ```
 
-### Testing
+### Testing {#testing}
 
 **Current Test Status**
-No unit tests exist in the codebase. Testing is done manually via integration tests.
+No unit tests exist in the codebase (no `*_test.go` files found). Testing is done manually via integration tests.
 
 ```bash
 # Test commands (exist but have no tests to run)
 make test           # Run Go tests (currently none)
 make test-coverage  # Generate coverage report
+                    # Command: go test -coverprofile=coverage.out ./...
 make test-race      # Run with race detection
-
-# Manual testing examples
-# Test deployment
-curl -X POST https://llm-dialect-proxy.dev1.hahomelabs.com/openai \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer YOUR_API_KEY" \
-  -d '{"model":"large","messages":[{"role":"user","content":"Hello"}]}'
-
-# Test with Anthropic format
-curl -X POST https://llm-dialect-proxy.dev1.hahomelabs.com/anthropic \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer YOUR_API_KEY" \
-  -d '{
-    "model": "large",
-    "max_tokens": 100,
-    "messages": [{"role": "user", "content": "What is 2+2?"}]
-  }'
 ```
 
-### Testing with Dialect Proxy
+#### Manual Testing Examples
+
+**Test Deployment with Different Formats:**
 
 ```bash
-# Example: Anthropic format
+# OpenAI format
+curl -X POST https://llm-dialect-proxy.dev1.hahomelabs.com/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer sk-app-username" \
+  -d '{
+    "model": "large",
+    "messages": [{"role": "user", "content": "Hello"}]
+  }'
+
+# Anthropic format
 curl -X POST https://llm-dialect-proxy.dev1.hahomelabs.com/v1/messages \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer sk-app-username" \
@@ -311,14 +390,11 @@ curl -X POST https://llm-dialect-proxy.dev1.hahomelabs.com/v1/messages \
     "messages": [{"role": "user", "content": "Hello"}]
   }'
 
-# OpenAI format
-curl -X POST https://llm-dialect-proxy.dev1.hahomelabs.com/v1/chat/completions \
+# Legacy endpoint test
+curl -X POST https://llm-dialect-proxy.dev1.hahomelabs.com/openai \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer sk-app-username" \
-  -d '{
-    "model": "large",
-    "messages": [{"role": "user", "content": "Hello"}]
-  }'
+  -H "Authorization: Bearer YOUR_API_KEY" \
+  -d '{"model":"large","messages":[{"role":"user","content":"Hello"}]}'
 ```
 
 ### Build & Deployment
@@ -352,23 +428,19 @@ kubectl rollout status deployment/llm-dialect-proxy -n llm-gateway
 kubectl logs -n llm-gateway -l app=llm-dialect-proxy -c llm-dialect-proxy --tail=20
 ```
 
-### Flux GitOps Deployment
+### Flux GitOps Deployment {#flux-gitops-deployment}
 
-The proxy is deployed using Flux GitOps with the following structure:
+The proxy is deployed using Flux GitOps with manifests at `/home/coder/flux/apps/base/llm-gateway/llm-dialect-proxy/`:
 
-**Configuration Location**: `/home/coder/flux/apps/base/llm-gateway/llm-dialect-proxy/`
-
-**Key Flux Resources**:
-
-- `deployment.yaml` - Main deployment configuration
-- `service.yaml` - Kubernetes service definition
-- `virtualservice.yaml` - Istio routing configuration
-- `config.yaml` - ConfigurationMap with routing rules
-- `redis.yaml` - Redis deployment for thought signatures
-- `podmonitor.yaml` - Prometheus monitoring
+- `deployment.yaml` - Main deployment with resource limits, security context
+- `service.yaml` - ClusterIP service with Prometheus annotations
+- `virtualservice.yaml` - Istio routing and external DNS
+- `config.yaml` - ConfigMap with routing patterns
+- `redis.yaml` - Redis deployment for thought_signature cache
+- `podmonitor.yaml` - Prometheus monitoring configuration
 - `kustomization.yaml` - Flux resource list
 
-**Pre-Deployment Requirements**:
+**Deployment Requirements**:
 
 1. Build and push Docker image to Harbor: `harbor.hahomelabs.com/llm-dialect-proxy/llm-dialect-proxy:tag`
 2. Update image tag in deployment.yaml
@@ -376,45 +448,15 @@ The proxy is deployed using Flux GitOps with the following structure:
 
 **Note**: No API keys are stored in 1Password for this proxy - it uses passthrough authentication.
 
-**Post-Deployment Verification**:
-
-```bash
-# Check pod status
-kubectl get pods -n llm-gateway -l app=llm-dialect-proxy
-
-# Check metrics collection
-kubectl get servicemonitor -n llm-gateway
-
-# Verify Istio routing
-kubectl get virtualservice -n llm-gateway
-
-# Check thought signature cache
-kubectl exec -it deployment/redis -n llm-gateway -- redis-cli
-> KEYS "thought_signature:*"
-```
-
-### Service Health and Monitoring
-
-**Health Check URLs**:
+**Service Health & Monitoring**:
 
 - Health Endpoint: https://llm-dialect-proxy.dev1.hahomelabs.com/health
 - Metrics Endpoint: https://llm-dialect-proxy.dev1.hahomelabs.com/metrics
 
 **Verification Commands**:
+_See [Troubleshooting Guide](#troubleshooting) for complete debugging commands._
 
-```bash
-# Check service health
-curl -f https://llm-dialect-proxy.dev1.hahomelabs.com/health
-
-# Check metrics endpoint (Prometheus format)
-curl https://llm-dialect-proxy.dev1.hahomelabs.com/metrics
-
-# Port forward for local testing
-kubectl port-forward -n llm-gateway svc/llm-dialect-proxy 8080:80
-# Then access: http://localhost:8080/health
-```
-
-## Key Implementation Details
+## Key Implementation Details {#implementation}
 
 ### thought_signature Implementation
 
@@ -460,30 +502,29 @@ Routes are matched based on model patterns:
 
 Currently configured via llm-gateway:
 
-| Internal Name | Actual Model                             | Format    | Special Requirements                          |
-| ------------- | ---------------------------------------- | --------- | --------------------------------------------- |
-| `large`       | openrouter/google/gemini-3-flash-preview | OpenAI    | Requires thought_signature for function calls |
-| `medium`      | anthropic/glm-4.6v                       | Anthropic | Direct Anthropic format                       |
-| `openai/*`    | Various                                  | OpenAI    | Passthrough                                   |
-| `*`           | Fallback to OpenAI format                | OpenAI    | Default behavior                              |
+| Internal Name                   | Actual Model                             | Format    | Special Requirements                          |
+| ------------------------------- | ---------------------------------------- | --------- | --------------------------------------------- |
+| `medium`                        | anthropic/glm-4.6v                       | Anthropic | Direct Anthropic format                       |
+| `large`                         | openrouter/google/gemini-3-flash-preview | Google    | Requires thought_signature for function calls |
+| `openai/gpt-oss-20b`            | Various                                  | OpenAI    | Passthrough                                   |
+| `openai/text-embedding-3-small` | Various                                  | OpenAI    | Passthrough                                   |
+| `*`                             | Fallback to OpenAI format                | OpenAI    | Default behavior                              |
 
 ## Performance Characteristics
 
-- **Passthrough Latency**: < 5ms overhead
-- **Format Conversion**: < 50ms typical
-- **Memory Usage**: 32-64MB for typical workloads
-- **Throughput**: 10,000+ requests/second per instance
-- **Scaling**: Stateless design supports unlimited horizontal scaling
+UNKNOWN (NO EVIDENCE FOUND) - No performance benchmarks or load testing results found in repository.
 
-## Security Considerations
+## Security Considerations {#security}
 
 1. **No Data Logging**: Request/response bodies not logged by default
-2. **API Key Handling**: Passthrough or environment variable substitution
+2. **API Key Handling**: Passthrough or environment variable substitution (see [Configuration](#configuration))
 3. **Container Security**: Non-root user, read-only filesystem
-4. **Network Security**: Istio mTLS in cluster
-5. **Secrets Management**: Kubernetes secrets for API keys
+4. **Security Headers**: HSTS, XSS protection, content-type options (Evidence: [`internal/proxy/middleware.go:150-170`](internal/proxy/middleware.go#L150-L170))
+5. **Network Security**: Istio mTLS in cluster
+6. **Secrets Management**: Kubernetes secrets for API keys
+7. **No Request Size Limits**: No configured limits on request body size (see [Missing Features](#missing-features))
 
-## Troubleshooting Guide
+## Troubleshooting Guide {#troubleshooting}
 
 ### Common Issues
 
@@ -511,7 +552,7 @@ Currently configured via llm-gateway:
 - **Timeouts**: Check 30s VirtualService timeout
 - **Format Conversion**: Proxy converts all responses to Anthropic by default
 - **Model Not Found**: Verify model pattern matches config in llm-dialect-proxy config
-- **Auth Errors**: Ensure using correct API key format (sk-app-* or sk-dev-*)
+- **Auth Errors**: Ensure using correct API key format (sk-app-_ or sk-dev-_)
 
 Logs: `kubectl logs -n llm-gateway -l app=llm-dialect-proxy --tail=100`
 
@@ -539,22 +580,7 @@ kubectl exec -it redis-pod -- redis-cli
 > GET "thought_signature:conversation-id"
 ```
 
-## LiteLLM Gateway Connection
-
-The llm-dialect-proxy forwards requests to LiteLLM (llm-gateway) which handles the actual provider routing.
-
-### Connection Details
-
-- **URL**: `https://llm-gateway.hahomelabs.com`
-- **API Key**: Configured in deployment secrets
-
-### Flow
-
-1. Client → llm-dialect-proxy (format translation)
-2. llm-dialect-proxy → llm-gateway (route to actual provider)
-3. llm-gateway → Provider (OpenRouter, Anthropic, OpenAI, etc.)
-
-## Code Conventions
+## Code Conventions {#code-conventions}
 
 ### Code Style
 
@@ -573,6 +599,10 @@ The llm-dialect-proxy forwards requests to LiteLLM (llm-gateway) which handles t
 ### Configuration Patterns
 
 - **Environment First**: Environment variables override YAML config
+- **Build Tags**: Optional features controlled at compile time:
+  - `metrics`: Prometheus metrics collection
+  - `cors`: Cross-Origin Resource Sharing headers
+  - `auth`: Authentication middleware
 - **Pattern Matching**: Glob patterns for model routing
 - **Provider Abstraction**: Common interface for all providers
 
@@ -581,7 +611,12 @@ The llm-dialect-proxy forwards requests to LiteLLM (llm-gateway) which handles t
 ### Why Two Implementations?
 
 - **v2.0 (simple-proxy)**: Minimal, battle-tested, currently serving production
-- **v5+ (proxy)**: Full-featured with thought_signature support, ready for Gemini function calls
+- **v5+ (proxy)**: Full-featured with:
+  - thought_signature support for Gemini
+  - Optional metrics via build flag
+  - Enhanced middleware stack
+  - Redis integration for caching
+  - Ready for advanced use cases
 
 ### Why LiteLLM Gateway?
 
@@ -599,15 +634,16 @@ The llm-dialect-proxy forwards requests to LiteLLM (llm-gateway) which handles t
 
 - [ ] Rate limiting per client/API key
 - [ ] Request caching for repeated queries
-- [ ] Prometheus metrics integration
+- [ ] Enhanced observability dashboards
 - [ ] GraphQL API support
 - [ ] gRPC protocol support
 - [ ] WebAssembly edge deployment
 - [ ] Multi-tenant isolation
 - [ ] Automated test suite
 - [ ] CI/CD pipeline
+- [ ] Request size limits for DoS protection
 
-## File Structure
+## File Structure {#file-structure}
 
 ```
 llm-dialect-proxy/
@@ -673,11 +709,13 @@ llm-dialect-proxy/
 1. **Configuration parsing failures are silent**
 
    - Issue: Invalid route definitions are skipped, not errored
+   - Evidence: [`internal/config/config.go:150-170`](internal/config/config.go#L150-L170)
    - Protection: Validate configuration on startup
 
 2. **No request size limits**
 
    - Risk: Memory exhaustion from large requests
+   - Impact: No protection against DoS attacks
    - Mitigation: Add middleware for request size limiting
 
 3. **Default route catches everything**
@@ -713,3 +751,18 @@ Primary configuration and behavior sources:
 - **Monitoring**: `podmonitor.yaml` (Prometheus configuration)
 
 When in doubt, trust the code over documentation. The implementation in these files defines the actual behavior of the proxy.
+
+## UNKNOWN / UNVERIFIED Claims
+
+| Claim                                 | Status   | Reason                                  |
+| ------------------------------------- | -------- | --------------------------------------- |
+| **Actual memory usage in production** | UNKNOWN  | No metrics data available               |
+| **Current request volume/RPS**        | UNKNOWN  | No monitoring data provided             |
+| **Error rates or success metrics**    | UNKNOWN  | No alerting or metrics reviewed         |
+| **Latency percentiles**               | UNKNOWN  | No APM data available                   |
+| **CI/CD pipeline existence**          | UNKNOWN  | No evidence of CI/CD found              |
+| **Automated test execution**          | VERIFIED | Test framework exists but no tests seen |
+| **Backup/restore procedures**         | UNKNOWN  | No documentation found                  |
+| **Disaster recovery plan**            | UNKNOWN  | No DR documentation found               |
+| **Cost attribution**                  | UNKNOWN  | No cost tracking configured             |
+| **Performance benchmarks**            | UNKNOWN  | No load testing results found           |
