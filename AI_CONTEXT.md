@@ -37,6 +37,7 @@ The LLM Dialect Proxy is a high-performance Go-based universal proxy service tha
 To connect and test this instance:
 
 1. **Direct LiteLLM Gateway Test**:
+
 ```bash
 curl -X POST https://llm-gateway.hahomelabs.com/v1/chat/completions \
   -H "Content-Type: application/json" \
@@ -49,6 +50,7 @@ curl -X POST https://llm-gateway.hahomelabs.com/v1/chat/completions \
 ```
 
 2. **Via Dialect Proxy**:
+
 ```bash
 # OpenAI format through dialect proxy
 curl -X POST https://llm-dialect-proxy.dev1.hahomelabs.com/v1/chat/completions \
@@ -82,6 +84,7 @@ curl -X POST https://llm-dialect-proxy.dev1.hahomelabs.com/v1/chat/completions \
 ```
 
 3. **Health Checks**:
+
 ```bash
 # Dialect Proxy health
 curl https://llm-dialect-proxy.dev1.hahomelabs.com/health
@@ -253,6 +256,7 @@ _See [Flux GitOps Deployment](#flux-gitops-deployment) below for complete manife
 2. **Google Cloud Thought Signatures**: [GitHub Notebook](https://github.com/GoogleCloudPlatform/generative-ai/blob/main/gemini/thinking/intro_thought_signatures.ipynb)
 3. **What is Thought Signature in Gemini 3 Pro**: [SimpleMetrics Article](https://simplemetrics.xyz/what-is-thought-signature-in-gemini-3-pro/)
 4. **LiteLLM Gateway**: [Official Documentation](https://docs.litellm.ai/)
+5. **LiteLLM Context**: [LITELLM_CONTEXT.md](LITELLM_CONTEXT.md) - Comprehensive information about the upstream LLM gateway
 
 ## Environment Variables & Configuration {#configuration}
 

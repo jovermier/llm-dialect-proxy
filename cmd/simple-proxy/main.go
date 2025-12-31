@@ -75,7 +75,7 @@ func main() {
 
 	// Universal handler for all LLM endpoints
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == "GET" && (r.URL.Path == "/" || r.URL.Path == "/") {
+		if r.Method == "GET" && r.URL.Path == "/" {
 			w.Header().Set("Content-Type", "application/json")
 			json.NewEncoder(w).Encode(map[string]interface{}{
 				"message":  "LLM Dialect Proxy",

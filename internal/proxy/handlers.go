@@ -20,6 +20,21 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Extract the endpoint path from the request
+	// This preserves /v1/messages vs /v1/chat/completions etc.
+	endpointPath := ""
+	switch r.URL.Path {
+	case "/v1/chat/completions", "/v1/completions":
+		endpointPath = "v1/chat/completions"
+	case "/v1/messages":
+		endpointPath = "v1/messages"
+	case "/v1/embeddings":
+		endpointPath = "v1/embeddings"
+	default:
+		// Default to chat/completions for unknown paths
+		endpointPath = "v1/chat/completions"
+	}
+
 	// Read request body
 	bodyBytes, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -52,14 +67,29 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	s.logger.Printf("Routing model %s to %s (format: %s -> %s)",
 		model, route.DestinationURL, route.DownstreamFormat, route.UpstreamFormat)
 
-	// Detect incoming format
-	incomingFormat := s.detectFormatFromHeaders(r)
+	// Detect incoming format from actual request content
+	detectedIncomingFormat := s.detectFormatFromHeaders(r)
+	actualIncomingFormat := detectRequestFormat(bodyBytes)
+
+	// Use detected format unless overridden by route config
+	incomingFormat := detectedIncomingFormat
 	if route.DownstreamFormat != "auto" {
 		incomingFormat = route.DownstreamFormat
+	} else {
+		// Use the actual detected format from content
+		incomingFormat = actualIncomingFormat
+	}
+
+	// Also resolve the upstream format if it's "auto"
+	upstreamFormat := route.UpstreamFormat
+	if upstreamFormat == "auto" {
+		// For upstream "auto", we'll detect from the actual response later
+		// For now, use the same format as incoming to avoid unnecessary conversion
+		upstreamFormat = incomingFormat
 	}
 
 	// Parse incoming request
-	s.logger.Printf("Parsing request: incomingFormat=%s, destination=%s, upstreamFormat=%s", incomingFormat, route.DestinationURL, route.UpstreamFormat)
+	s.logger.Printf("Parsing request: incomingFormat=%s (detected=%s), destination=%s, upstreamFormat=%s", incomingFormat, actualIncomingFormat, route.DestinationURL, upstreamFormat)
 	request, err := s.parseIncomingRequest(bodyBytes, incomingFormat, route.DestinationURL)
 	if err != nil {
 		s.logger.Printf("Failed to parse incoming request: %v", err)
@@ -71,7 +101,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	upstreamReq, err := s.convertToUpstreamFormat(
 		request,
 		incomingFormat,
-		route.UpstreamFormat,
+		upstreamFormat,
 	)
 	if err != nil {
 		s.logger.Printf("Failed to convert request format: %v", err)
@@ -128,9 +158,9 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if isStreaming {
-		s.handleStreamingRequest(w, r, providerClient, upstreamBody, upstreamHeaders, route)
+		s.handleStreamingRequest(w, r, providerClient, upstreamBody, upstreamHeaders, route, incomingFormat, endpointPath)
 	} else {
-		s.handleNonStreamingRequest(w, r, providerClient, upstreamBody, upstreamHeaders, route)
+		s.handleNonStreamingRequest(w, r, providerClient, upstreamBody, upstreamHeaders, route, incomingFormat, endpointPath)
 	}
 }
 
@@ -142,6 +172,8 @@ func (s *Server) handleStreamingRequest(
 	body []byte,
 	headers map[string]string,
 	route *config.RouteConfig,
+	incomingFormat string,
+	endpointPath string,
 ) {
 	// Set streaming headers
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -155,7 +187,7 @@ func (s *Server) handleStreamingRequest(
 	}
 
 	// Send streaming request to provider
-	reader, err := providerClient.SendStreamRequest(r.Context(), "chat/completions", body, headers)
+	reader, err := providerClient.SendStreamRequest(r.Context(), endpointPath, body, headers)
 	if err != nil {
 		s.logger.Printf("Failed to send streaming request: %v", err)
 		fmt.Fprintf(w, "data: {\"error\": \"Failed to connect to provider\"}\n\n")
@@ -163,25 +195,50 @@ func (s *Server) handleStreamingRequest(
 	}
 	defer reader.Close()
 
+	// Detect incoming format from the actual request content for streaming
+	// This is needed for the streaming handler to determine if conversion is required
+	actualIncomingFormat := detectRequestFormat(body)
+
+	// Track if we've detected the upstream format from a response chunk
+	var detectedUpstreamFormat string
+	var actualUpstreamFormat string
+	var actualDownstreamFormat string
+
 	// Stream response back to client
 	scanner := bufio.NewScanner(reader)
 	for scanner.Scan() {
 		line := scanner.Text()
 
-		// Convert chunk format if needed
-		if route.UpstreamFormat != route.DownstreamFormat {
+		// Detect upstream format from the first content chunk if not yet detected
+		if detectedUpstreamFormat == "" && strings.HasPrefix(line, "data: ") && line != "data: [DONE]" {
+			chunkData := strings.TrimPrefix(line, "data: ")
+			detectedUpstreamFormat = detectResponseFormat([]byte(chunkData))
+			actualUpstreamFormat = extractUpstreamFormatFromRoute(route, detectedUpstreamFormat)
+			actualDownstreamFormat = extractDownstreamFormatFromRoute(route, actualIncomingFormat)
+			s.logger.Printf("Stream format detection: detected=%s, actual upstream=%s, actual downstream=%s (incoming=%s)",
+				detectedUpstreamFormat, actualUpstreamFormat, actualDownstreamFormat, actualIncomingFormat)
+		}
+
+		// Convert chunk format only if actually needed
+		if shouldStreamChunkBeConverted(route, actualUpstreamFormat, actualDownstreamFormat) {
 			if strings.HasPrefix(line, "data: ") && line != "data: [DONE]" {
 				chunkData := strings.TrimPrefix(line, "data: ")
 				convertedChunk, err := s.converter.ConvertStreamChunk(
 					[]byte(chunkData),
-					route.UpstreamFormat,
-					route.DownstreamFormat,
+					actualUpstreamFormat,
+					actualDownstreamFormat,
 				)
 				if err != nil {
 					s.logger.Printf("Failed to convert stream chunk: %v", err)
 					continue
 				}
+				s.logger.Printf("Converted stream chunk from %s to %s", actualUpstreamFormat, actualDownstreamFormat)
 				line = "data: " + string(convertedChunk)
+			}
+		} else {
+			// Log that we're passing through without conversion
+			if detectedUpstreamFormat != "" && strings.HasPrefix(line, "data: ") && line != "data: [DONE]" {
+				s.logger.Printf("Passing through stream chunk without conversion (formats match: %s)", actualUpstreamFormat)
 			}
 		}
 
@@ -209,9 +266,11 @@ func (s *Server) handleNonStreamingRequest(
 	body []byte,
 	headers map[string]string,
 	route *config.RouteConfig,
+	incomingFormat string,
+	endpointPath string,
 ) {
 	// Send request to provider
-	resp, err := providerClient.SendRequest(r.Context(), "chat/completions", body, headers)
+	resp, err := providerClient.SendRequest(r.Context(), endpointPath, body, headers)
 	if err != nil {
 		s.logger.Printf("Failed to send request: %v", err)
 		http.Error(w, fmt.Sprintf("Provider error: %v", err), http.StatusBadGateway)
@@ -227,6 +286,14 @@ func (s *Server) handleNonStreamingRequest(
 		return
 	}
 
+	// Detect the actual upstream format from the response content
+	detectedUpstreamFormat := detectResponseFormat(responseBody)
+	actualUpstreamFormat := extractUpstreamFormatFromRoute(route, detectedUpstreamFormat)
+	actualDownstreamFormat := extractDownstreamFormatFromRoute(route, incomingFormat)
+
+	s.logger.Printf("Response format detection: detected=%s, actual upstream=%s, actual downstream=%s",
+		detectedUpstreamFormat, actualUpstreamFormat, actualDownstreamFormat)
+
 	// Parse the response based on upstream format
 	var upstreamResponse interface{}
 	if err := json.Unmarshal(responseBody, &upstreamResponse); err != nil {
@@ -236,14 +303,13 @@ func (s *Server) handleNonStreamingRequest(
 		return
 	}
 
-	
-	// Convert response to downstream format if needed
+	// Convert response to downstream format only if needed
 	var finalResponse interface{}
-	if route.UpstreamFormat != route.DownstreamFormat {
+	if shouldStreamChunkBeConverted(route, actualUpstreamFormat, actualDownstreamFormat) {
 		convertedResp, err := s.convertFromUpstreamFormat(
 			upstreamResponse,
-			route.UpstreamFormat,
-			route.DownstreamFormat,
+			actualUpstreamFormat,
+			actualDownstreamFormat,
 		)
 		if err != nil {
 			s.logger.Printf("Failed to convert response format: %v", err)
@@ -251,9 +317,11 @@ func (s *Server) handleNonStreamingRequest(
 			finalResponse = upstreamResponse
 		} else {
 			finalResponse = convertedResp
+			s.logger.Printf("Successfully converted response from %s to %s", actualUpstreamFormat, actualDownstreamFormat)
 		}
 	} else {
 		finalResponse = upstreamResponse
+		s.logger.Printf("No conversion needed - formats match: %s", actualUpstreamFormat)
 	}
 
 	// Send response to client
@@ -310,30 +378,13 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 // handleReady handles readiness check requests
 func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
-	// Check if all provider clients are ready
-	allReady := true
-	healthStatus := make(map[string]string)
-
-	for destination, client := range s.clients {
-		if err := client.HealthCheck(r.Context()); err != nil {
-			allReady = false
-			healthStatus[destination] = "unhealthy: " + err.Error()
-		} else {
-			healthStatus[destination] = "healthy"
-		}
-	}
-
+	// Simple readiness check - if the server is running, it's ready
 	readyResponse := map[string]interface{}{
-		"ready":   allReady,
-		"clients": healthStatus,
+		"ready": true,
+		"status": "proxy is ready to handle requests",
 	}
 
-	statusCode := http.StatusOK
-	if !allReady {
-		statusCode = http.StatusServiceUnavailable
-	}
-
-	s.formatResponse(w, readyResponse, statusCode)
+	s.formatResponse(w, readyResponse, http.StatusOK)
 }
 
 // Helper function to extract value from nested map

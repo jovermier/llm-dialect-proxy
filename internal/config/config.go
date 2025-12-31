@@ -22,6 +22,7 @@ type ServerConfig struct {
 	Port         int           `json:"port"`
 	ReadTimeout  time.Duration `json:"read_timeout"`
 	WriteTimeout time.Duration `json:"write_timeout"`
+	MaxBodySize  int64         `json:"max_body_size"`  // Maximum request body size in bytes
 }
 
 // RouteConfig holds routing configuration for different models
@@ -62,6 +63,7 @@ func LoadConfig() *Config {
 			Port:         getEnvIntOrDefault("PROXY_PORT", 8080),
 			ReadTimeout:  getEnvDurationOrDefault("PROXY_READ_TIMEOUT", 30*time.Second),
 			WriteTimeout: getEnvDurationOrDefault("PROXY_WRITE_TIMEOUT", 30*time.Second),
+			MaxBodySize:  getEnvInt64OrDefault("PROXY_MAX_BODY_SIZE", 10*1024*1024), // Default 10MB
 		},
 		Routes: parseRoutesFromEnv(),
 	}
@@ -141,9 +143,26 @@ func getEnvDurationOrDefault(key string, defaultValue time.Duration) time.Durati
 	return defaultValue
 }
 
+// getEnvInt64OrDefault returns environment variable as int64 or default
+func getEnvInt64OrDefault(key string, defaultValue int64) int64 {
+	if value := os.Getenv(key); value != "" {
+		if intValue, err := parseInt64(value); err == nil {
+			return intValue
+		}
+	}
+	return defaultValue
+}
+
 // parseInt parses string to int with error handling
 func parseInt(s string) (int, error) {
 	var result int
+	_, err := fmt.Sscanf(s, "%d", &result)
+	return result, err
+}
+
+// parseInt64 parses string to int64 with error handling
+func parseInt64(s string) (int64, error) {
+	var result int64
 	_, err := fmt.Sscanf(s, "%d", &result)
 	return result, err
 }
@@ -152,6 +171,10 @@ func parseInt(s string) (int, error) {
 func (c *Config) Validate() error {
 	if c.Server.Port < 1 || c.Server.Port > 65535 {
 		return fmt.Errorf("invalid port number: %d", c.Server.Port)
+	}
+
+	if c.Server.MaxBodySize < 0 {
+		return fmt.Errorf("max body size cannot be negative: %d", c.Server.MaxBodySize)
 	}
 
 	if len(c.Routes) == 0 {

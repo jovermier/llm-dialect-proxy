@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -16,6 +17,7 @@ func (s *Server) applyMiddleware(handler http.Handler) http.Handler {
 	// Apply middleware in order (last wraps first)
 	handler = s.basicLoggingMiddleware(handler)
 	handler = s.recoveryMiddleware(handler)
+	handler = s.requestSizeLimitMiddleware(handler) // Apply after recovery but before logging
 
 	// Optional middleware (build tags could be used here)
 	// handler = s.corsMiddleware(handler)
@@ -34,6 +36,37 @@ func (s *Server) recoveryMiddleware(next http.Handler) http.Handler {
 				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 			}
 		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+// requestSizeLimitMiddleware limits the size of request bodies to prevent DoS attacks
+func (s *Server) requestSizeLimitMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Skip size limit for health endpoints
+		if r.URL.Path == "/health" || r.URL.Path == "/ready" {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		// Check Content-Length header if present
+		if contentLength := r.Header.Get("Content-Length"); contentLength != "" {
+			if length, err := strconv.ParseInt(contentLength, 10, 64); err == nil {
+				if length > s.config.Server.MaxBodySize {
+					s.logger.Printf("Request too large: Content-Length=%d, MaxBodySize=%d, Client=%s",
+						length, s.config.Server.MaxBodySize, getClientIP(r))
+					http.Error(w, "Request Entity Too Large", http.StatusRequestEntityTooLarge)
+					return
+				}
+			}
+		}
+
+		// For requests without Content-Length, limit the body during reading
+		if r.Body != nil {
+			// Create a limited reader
+			r.Body = http.MaxBytesReader(w, r.Body, s.config.Server.MaxBodySize)
+		}
+
 		next.ServeHTTP(w, r)
 	})
 }
